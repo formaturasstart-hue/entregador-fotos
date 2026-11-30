@@ -104,12 +104,29 @@ try {
   confere("assinatura errada → 403", (await foto("abcdefghij1", 320, "0".repeat(32))).status === 403);
   confere("id curto → 403", (await fetch(`${base}/api/foto/abc?s=320&a=${hmac("foto:abc")}`)).status === 403);
 
+  // assinatura nova (30/11/2026): tamanho e vencimento entram na conta
+  const venc = Math.floor(Date.now() / 1000) + 2 * 86400;
+  const nova = (id, sz, e = venc, a = hmac(`foto:${id}:${sz}:${e}`)) => fetch(`${base}/api/foto/${id}?s=${sz}&e=${e}&a=${a}`);
+  {
+    const r1 = await nova("novaassin01", 320);
+    const idade = Number((r1.headers.get("cache-control") ?? "").match(/max-age=(\d+)/)?.[1]);
+    confere("nova: 320 assinada → 200", r1.status === 200);
+    confere("nova: cache do navegador só até o vencimento", idade > 0 && idade <= venc - Math.floor(Date.now() / 1000) + 1);
+  }
+  confere("nova: assinatura da 320 com s=orig → 403", (await fetch(`${base}/api/foto/novaassin01?s=orig&e=${venc}&a=${hmac(`foto:novaassin01:320:${venc}`)}`)).status === 403);
+  confere("nova: vencida → 403", (await nova("novaassin01", 320, venc - 3 * 86400)).status === 403);
+  confere("nova: vencimento longe demais (> 4 dias) → 403", (await nova("novaassin01", 320, venc + 5 * 86400)).status === 403);
+  confere("nova: tamanho fora da lista → 403", (await nova("novaassin01", 999)).status === 403);
+  confere("nova: vencimento trocado na URL → 403", (await fetch(`${base}/api/foto/novaassin01?s=320&e=${venc + 60}&a=${hmac(`foto:novaassin01:320:${venc}`)}`)).status === 403);
+  chamadas.thumb = 0;
+  chamadas.orig = 0;
+
   // miniatura: 1ª vez MISS (bate no Drive), 2ª vez HIT (não bate)
   let r = await foto("abcdefghij1", 320);
   let corpo = Buffer.from(await r.arrayBuffer());
   confere("miniatura 320 → 200 image/jpeg", r.status === 200 && r.headers.get("content-type") === "image/jpeg" && corpo.equals(JPEG));
   confere("1ª vez: X-Cache MISS e Drive consultado", r.headers.get("x-cache") === "MISS" && chamadas.thumb === 1);
-  confere("cache 7 dias + CORS", r.headers.get("cache-control").includes("604800") && r.headers.get("access-control-allow-origin") === "*");
+  confere("formato antigo (sem vencimento): só 1 h no navegador + CORS", r.headers.get("cache-control") === "private, max-age=3600" && r.headers.get("access-control-allow-origin") === "*");
   r = await foto("abcdefghij1", 320);
   corpo = Buffer.from(await r.arrayBuffer());
   confere("2ª vez: X-Cache HIT, Drive NÃO consultado, mesmo conteúdo", r.headers.get("x-cache") === "HIT" && chamadas.thumb === 1 && corpo.equals(JPEG));

@@ -8,7 +8,7 @@ no projeto principal.
 
 | Endereço | O que é |
 |---|---|
-| `GET /api/foto/<id>?s=320\|640\|1600\|orig&a=<assinatura>[&dl=nome]` | A mesma rota que existe na Vercel. Confere a assinatura (HMAC do id com `FOTO_SECRET`), busca no Google Drive (só leitura), **guarda uma cópia no disco** e entrega. Da segunda vez sai do disco (`X-Cache: HIT`). `/foto/<id>` também funciona. |
+| `GET /api/foto/<id>?s=320\|640\|1600\|orig&e=<vencimento>&a=<assinatura>[&dl=nome]` | A mesma rota que existe na Vercel. Confere a assinatura (HMAC de `foto:<id>:<tamanho>:<vencimento>` com `FOTO_SECRET`; desde a 1.3.0, 30/11/2026, o tamanho e o vencimento entram na conta: o link da miniatura não vira o original e nenhum link vale mais de 4 dias; os links antigos, sem `e`, valem só até `ASSINATURA_ANTIGA_ATE`, padrão 07/12/2026), busca no Google Drive (só leitura), **guarda uma cópia no disco** e entrega. Da segunda vez sai do disco (`X-Cache: HIT`). `/foto/<id>` também funciona. |
 | `GET /zip?ids=a,b,c&exp=<unix>&nome=<arquivo>&pasta=<subpasta>&a=<assinatura>` | ZIP das fotos originais em streaming. O link é gerado pelo sistema (`urlZipEntregador`, vale 1 h): a Vercel valida o formando e redireciona para cá. |
 | `GET /saude` | JSON com `ok`, teste do Drive, disco e contadores. 200 ok / 503 problema. É o que o vigia da página de status olha. |
 
@@ -47,6 +47,7 @@ no projeto principal.
 | `DRIVE_SIMULTANEOS` | não (12) | downloads simultâneos do Drive |
 | `MAX_ZIP` | não (200) | fotos por ZIP |
 | `LOG` | não | `detalhado` registra também os acertos de cache |
+| `ASSINATURA_ANTIGA_ATE` | não (2026-12-07T00:00:00Z) | até quando os links no formato antigo (sem vencimento) ainda valem |
 
 ## Operação (na VPS, em `/opt/entregador`)
 

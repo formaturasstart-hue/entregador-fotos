@@ -19,7 +19,7 @@ import { baixarMiniatura, baixarOriginal, metadados, testarDrive, emailContaServ
 import { medidasJpeg } from "./orientacao.mjs";
 import { montarZip } from "./zip.mjs";
 
-const VERSAO = "1.2.0"; // 1.1.0 (23/11/2026): confere o giro das miniaturas · 1.2.0: mede a vitrine e o disco para o status
+const VERSAO = "1.3.0"; // 1.1.0 (23/11/2026): confere o giro das miniaturas · 1.2.0: mede a vitrine e o disco para o status · 1.3.0 (30/11/2026): tamanho e vencimento na assinatura das fotos limpas
 const PORTA = Number(process.env.PORTA || 8080);
 const CACHE_DIR = path.resolve(process.env.CACHE_DIR || "./cache");
 const CACHE_MAX = (Number(process.env.CACHE_MAX_GB) || 60) * 1e9; // apaga os mais antigos acima disso
@@ -45,7 +45,19 @@ function igual(a, b) {
   if (!a || !b || a.length !== 32 || b.length !== 32) return false;
   return timingSafeEqual(Buffer.from(a), Buffer.from(b));
 }
-const assinaturaFotoValida = (id, a) => igual(hmac(`foto:${id}`), a);
+// Foto limpa (30/11/2026, revisão de segurança item 7): o tamanho e o vencimento entram na assinatura — um link de
+// miniatura não vira mais o original (s=orig) e nenhum link limpo vale para sempre (no máximo 4 dias).
+// Os links antigos (sem "e") ainda valem até ASSINATURA_ANTIGA_ATE, só para a troca de versão não quebrar nada.
+const ANTIGA_ATE = Date.parse(process.env.ASSINATURA_ANTIGA_ATE || "2026-12-07T00:00:00Z");
+const TAMANHOS_ASSINADOS = new Set(["320", "640", "1600", "orig"]);
+function assinaturaFotoValida(id, s, e, a) {
+  if (e == null) return Date.now() < ANTIGA_ATE && igual(hmac(`foto:${id}`), a);
+  if (!/^\d{9,11}$/.test(e) || !TAMANHOS_ASSINADOS.has(s)) return false;
+  const agora = Date.now() / 1000;
+  const exp = Number(e);
+  if (exp < agora || exp - agora > 4 * 86400) return false;
+  return igual(hmac(`foto:${id}:${s}:${e}`), a);
+}
 const assinaturaZipValida = (ids, exp, a) => igual(hmac(`zip:${exp}:${ids.join(",")}`), a);
 const ID_OK = /^[\w-]{10,}$/;
 
@@ -269,7 +281,8 @@ async function medirVitrine() {
     for (const it of itens) {
       const p = path.join(dir, it.name);
       if (it.isDirectory()) await andar(p);
-      else if (it.isFile()) {
+      // f.320.jpg (separador 2.10) é outro nome do mesmo arquivo (link): não conta duas vezes
+      else if (it.isFile() && !/^f\.\d+\.jpg$/.test(it.name)) {
         const st = await fsp.stat(p).catch(() => null);
         if (st) {
           bytes += st.size;
@@ -336,12 +349,20 @@ async function servirArquivo(req, res, item, cabecalhos) {
   contadores.bytes_servidos += item.tamanho;
 }
 
+function cacheAteVencer(e, orig) {
+  const vence = Number(e);
+  if (!e || !Number.isFinite(vence)) return "private, max-age=3600";
+  const resta = Math.floor(vence - Date.now() / 1000);
+  if (resta <= 60) return "private, no-store";
+  return `${orig ? "private" : "public"}, max-age=${Math.min(orig ? 86400 : 604800, resta)}`;
+}
+
 async function rotaFoto(req, res, id, q) {
-  if (!ID_OK.test(id) || !assinaturaFotoValida(id, q.get("a"))) {
+  const sParam = q.get("s") ?? "640";
+  if (!ID_OK.test(id) || !assinaturaFotoValida(id, sParam, q.get("e"), q.get("a"))) {
     contadores.recusados++;
     return texto(res, 403, "Não autorizado");
   }
-  const sParam = q.get("s") ?? "640";
   const orig = sParam === "orig";
   const tamanho = orig ? "orig" : TAMANHOS.has(Number(sParam)) ? Number(sParam) : 640;
   const chave = `${id}.${tamanho}`;
@@ -357,7 +378,8 @@ async function rotaFoto(req, res, id, q) {
   if (!item) return texto(res, 404, "Foto sem miniatura");
   const cabecalhos = {
     ...CABECALHOS_COMUNS,
-    "Cache-Control": orig ? "public, max-age=86400" : "public, max-age=604800, immutable",
+    // no navegador, só até o vencimento do link (revisão de 30/11/2026); o formato antigo, sem vencimento, por 1 h
+    "Cache-Control": cacheAteVencer(q.get("e"), orig),
   };
   const dl = q.get("dl");
   if (dl) cabecalhos["Content-Disposition"] = `attachment; filename="${nomeSeguro(dl, "foto.jpg")}"`;
@@ -497,7 +519,9 @@ const servidor = http.createServer((req, res) => {
     contadores.erros++;
     const status = e?.status === 404 ? 404 : e?.status === 403 ? 403 : e?.name === "TimeoutError" ? 504 : 502;
     console.error(`[entregador] ${status} ${req.method} ${req.url}: ${e?.message || e}`);
-    if (!res.headersSent) texto(res, status, status === 504 ? "O Drive demorou demais para responder." : e?.message || "erro");
+    // texto fixo: a mensagem do erro pode trazer pedaço da resposta do Google (revisão de 30/11/2026); o detalhe fica no log
+    const MSG = { 404: "Foto não encontrada.", 403: "Não autorizado.", 504: "O Drive demorou demais para responder." };
+    if (!res.headersSent) texto(res, status, MSG[status] ?? "Não consegui carregar a foto.");
     else res.destroy();
   });
 });
